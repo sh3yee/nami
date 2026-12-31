@@ -1,0 +1,21 @@
+[light]
+text = "#1f1f1f"
+comment = "#6c664b"
+keyword = "#a3144d"
+string = "#14710a"
+number = "#644ac9"
+function = "#036a96"
+type = "#846e15"
+variable = "#a34d14"
+operator = "#a3144d"
+
+[dark]
+text = "#f8f8f2"
+comment = "#7888ba"
+keyword = "#ff79c6"
+string = "#f1fa8c"
+number = "#bd93f9"
+function = "#50fa7b"
+type = "#8be9fd"
+variable = "#ffb86c"
+operator = "#ff79c6"

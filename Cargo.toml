@@ -1,0 +1,134 @@
+# Modified by the Nami project from Plinth v0.0.8 (Apache-2.0).
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+default-members = ["crates/nami-markdown-renderer", "crates/nami-desktop"]
+
+[workspace.package]
+edition = "2024"
+rust-version = "1.89"
+publish = false
+license = "Apache-2.0"
+repository = "https://github.com/sh3yee/nami"
+homepage = "https://github.com/sh3yee/nami"
+
+[workspace.dependencies]
+lume-backend = { path = "crates/nami-backend" }
+lume-core = { path = "crates/nami-core" }
+lume-cpui = { path = "crates/nami-cpui" }
+lume-emoji = { path = "crates/nami-emoji" }
+lume-i18n = { path = "crates/nami-i18n" }
+lume-markdown = { path = "crates/nami-markdown" }
+lume-markdown-renderer = { path = "crates/nami-markdown-renderer" }
+lume-plugin = { path = "crates/nami-plugin" }
+lume-render = { path = "crates/nami-render" }
+lume-richtext = { path = "crates/nami-richtext" }
+lume-syntax = { path = "crates/nami-syntax" }
+lume-theme = { path = "crates/nami-theme" }
+lume-typeset = { path = "crates/nami-typeset" }
+
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+toml = { version = "0.8", default-features = false, features = ["parse"] }
+
+# 只把 LF、CR、CRLF 当换行。默认的 `unicode_lines` 还认 VT、FF、U+0085、U+2028、U+2029，
+# 行号会和常见编辑工具、git、grep 报的对不上。
+ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+unicode-segmentation = "1"
+unicode-bidi = "0.3"
+unicode-normalization = "0.1"
+unicode-width = "0.2"
+winit = "0.30"
+swash = "0.2"
+memmap2 = "0.9"
+memchr = "2"
+# Windows API，各 crate 共用一个版本（与 `softbuffer` 相同）。
+windows-sys = "0.59"
+arboard = { version = "3", default-features = false }
+libc = "0.2"
+# CommonMark 与 GFM 扩展（表格、任务列表、删除线），纯 Rust 实现。
+pulldown-cmark = { version = "0.13.6", default-features = false }
+# 界面文案的多语言：Fluent 消息格式（含各语言的复数规则），语言标签按 BCP 47 解析。
+fluent-bundle = "0.16"
+unic-langid = "0.9"
+# 读取系统的首选语言，界面语言为「跟随系统」时使用。
+sys-locale = "0.3"
+# 声明式面板的 Flexbox 布局计算（仅启用 flexbox，不引入 CSS Grid 和解析器）。
+taffy = { version = "0.16", default-features = false, features = ["std", "taffy_tree", "flexbox"] }
+# 官方 Lucide 矢量图标库（v1.96，零外部依赖，内嵌标准 `lucide.ttf` 矢量字体）。
+lucide-icons = "1.96"
+# 跨平台 Instant / SystemTime 实现。
+web-time = "1.1"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+# 公开条目必须有文档。
+missing_docs = "warn"
+
+[workspace.lints.rustdoc]
+# 文档里的 [`链接`] 必须指向存在且可见的条目。
+broken_intra_doc_links = "warn"
+private_intra_doc_links = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+# 文档规范：返回 `Result`、可能 panic、`unsafe` 的条目要有对应小节，`unsafe` 块要有 SAFETY 注释。
+missing_errors_doc = "warn"
+missing_panics_doc = "warn"
+missing_safety_doc = "warn"
+undocumented_unsafe_blocks = "warn"
+doc_markdown = "warn"
+
+[profile.dev]
+debug = "line-tables-only"
+
+# 依赖在 dev 构建下也开优化，否则 swash 和逐像素合成太慢，无法评估交互流畅度。
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+# 逐像素合成在未优化时耗时增加数十倍。
+[profile.dev.package.lume-render]
+opt-level = 2
+
+[profile.release]
+opt-level = 2
+lto = "fat"
+codegen-units = 1
+strip = true
+panic = "abort"
+
+[profile.release.package."*"]
+opt-level = "s"
+
+# 非热点的内部 crate 按体积优化；`lume-render`、`lume-core`、`lume-syntax`、`lume-markdown-renderer` 保持 `opt-level = 2`。
+[profile.release.package.lume-backend]
+opt-level = "s"
+
+[profile.release.package.lume-cpui]
+opt-level = "s"
+
+[profile.release.package.lume-emoji]
+opt-level = "s"
+
+[profile.release.package.lume-i18n]
+opt-level = "s"
+
+[profile.release.package.lume-markdown]
+opt-level = "s"
+
+[profile.release.package.lume-richtext]
+opt-level = "s"
+
+[profile.release.package.lume-theme]
+opt-level = "s"
+
+[profile.release.package.lume-typeset]
+opt-level = "s"
+
+[profile.release.package.memchr]
+opt-level = 2
+
+[profile.release.package.ropey]
+opt-level = 2

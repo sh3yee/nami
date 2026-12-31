@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+git diff --cached --check
+if git diff --cached --quiet --diff-filter=ACMRT -- '*.rs'; then
+    exit 0
+fi
+
+# Format-check the index, even when only part of a file is staged.
+tmp=$(mktemp -d)
+trap 'rm -f "$tmp/staged.rs"; rmdir "$tmp"' EXIT
+git diff --cached --name-only -z --diff-filter=ACMRT -- '*.rs' |
+while IFS= read -r -d '' path; do
+    git show ":$path" > "$tmp/staged.rs"
+    if ! rustfmt --edition 2024 --config-path "$PWD/rustfmt.toml" --config skip_children=true --check "$tmp/staged.rs"; then
+        printf 'Rust 格式检查失败  %s\n请运行 cargo fmt --all，检查修改后重新暂存。\n' "$path" >&2
+        exit 1
+    fi
+done

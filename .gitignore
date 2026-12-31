@@ -1,0 +1,10 @@
+# Modified by the Nami project from Plinth v0.0.8 (Apache-2.0).
+/target/
+samples/
+.DS_Store
+/docs/local/
+.idea/
+.vscode/
+.lume/
+/references/
+.agents/

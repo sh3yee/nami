@@ -1,0 +1,145 @@
+{
+  "manifest_version": 1,
+  "id": "lume.tool.git",
+  "name": "Git 工作流插件",
+  "version": "1.2.0",
+  "author": "Lume",
+  "kind": "tool",
+  "description": "提供状态栏实时分支、文件树 Git 状态徽标（M/A/U）、侧栏源代码管理与快捷命令。",
+  "contributes": {
+    "commands": [
+      {
+        "id": "git.branch",
+        "title": "查看当前 Git 分支",
+        "keywords": "git branch current 分支",
+        "exec": ["git", "branch", "--show-current"]
+      },
+      {
+        "id": "git.status",
+        "title": "查看工作区变更摘要",
+        "keywords": "git status diff changes 状态 变更",
+        "exec": ["git", "status", "-sb"]
+      },
+      {
+        "id": "git.last-commit",
+        "title": "查看最近一次提交",
+        "keywords": "git log commit history 提交 日志",
+        "exec": ["git", "log", "-1", "--oneline"]
+      },
+      {
+        "id": "git.stage-all",
+        "title": "暂存全部更改",
+        "keywords": "git add stage all 暂存",
+        "exec": ["git", "add", "-A"]
+      },
+      {
+        "id": "git.pull",
+        "title": "拉取远端更新 (ff-only)",
+        "keywords": "git pull fetch sync 拉取",
+        "exec": ["git", "pull", "--ff-only"]
+      },
+      {
+        "id": "git.push",
+        "title": "推送当前分支到远端",
+        "keywords": "git push sync 推送",
+        "exec": ["git", "push"]
+      }
+    ],
+    "file_decorations": [
+      {
+        "id": "git.file-status",
+        "exec": ["git", "status", "--porcelain", "-uall"]
+      }
+    ],
+    "panels": [
+      {
+        "id": "git.changes",
+        "title": "源代码管理",
+        "icon": "git-branch",
+        "position": "left",
+        "sections": [
+          {
+            "id": "git.actions",
+            "title": "快捷操作",
+            "kind": "action-bar",
+            "actions": [
+              { "id": "stage-all", "label": "全部暂存", "exec": ["git", "add", "-A"] },
+              { "id": "pull", "label": "拉取", "exec": ["git", "pull", "--ff-only"] },
+              { "id": "push", "label": "推送", "exec": ["git", "push"], "primary": true }
+            ]
+          },
+          {
+            "id": "git.commit",
+            "title": "提交更改",
+            "kind": "input-form",
+            "placeholder": "输入提交信息 (Enter 提交)…",
+            "submit_label": "提交",
+            "exec": ["git", "commit", "-m", "{input}"]
+          },
+          {
+            "id": "git.working-changes",
+            "title": "更改",
+            "kind": "list",
+            "exec": ["git", "status", "--short", "-uall"],
+            "empty_text": "工作区干净，暂无未提交变更",
+            "max_items": 40,
+            "open_file_on_click": true,
+            "item_actions": [
+              {
+                "id": "diff",
+                "label": "差异",
+                "exec": ["git", "diff", "HEAD", "--", "{item_tail}"],
+                "preview": true,
+                "preview_format": "diff",
+                "preview_title": "Diff · {item_tail}"
+              },
+              { "id": "stage", "label": "+", "exec": ["git", "add", "--", "{item_tail}"] },
+              { "id": "unstage", "label": "-", "exec": ["git", "restore", "--staged", "--", "{item_tail}"] }
+            ]
+          },
+          {
+            "id": "git.history",
+            "title": "最近提交",
+            "kind": "list",
+            "exec": ["git", "log", "-n", "10", "--oneline"],
+            "empty_text": "暂无提交记录",
+            "max_items": 10,
+            "click_preview_exec": ["git", "show", "--stat", "--patch", "{item_head}"],
+            "click_preview_format": "diff",
+            "click_preview_title": "Commit · {item_head}"
+          },
+          {
+            "id": "git.new-branch",
+            "title": "新建并切换分支",
+            "kind": "input-form",
+            "placeholder": "输入新分支名…",
+            "submit_label": "创建",
+            "exec": ["git", "switch", "-c", "{input}"]
+          },
+          {
+            "id": "git.branches",
+            "title": "本地分支",
+            "kind": "list",
+            "exec": ["git", "branch", "--format=%(if)%(HEAD)%(then)* %(end)%(refname:short)"],
+            "empty_text": "暂无分支信息",
+            "max_items": 12,
+            "highlight_prefix": "* ",
+            "item_actions": [
+              { "id": "switch", "label": "切", "exec": ["git", "switch", "{item_tail}"] }
+            ]
+          }
+        ]
+      }
+    ],
+    "status_items": [
+      {
+        "id": "git.branch.badge",
+        "label": "Git",
+        "icon": "git-branch",
+        "exec": ["git", "branch", "--show-current"],
+        "panel": "git.changes",
+        "command": "git.branch"
+      }
+    ]
+  }
+}

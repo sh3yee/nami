@@ -1,0 +1,60 @@
+id = "lume.theme.pack"
+name = "Lume 官方扩展主题包"
+version = "1.1.0"
+author = "Lume"
+kind = "theme"
+description = "提供 Apple Xcode、Catppuccin、Tokyo Night、Vitesse、GitHub、Rosé Pine、Nord、Dracula、Gruvbox 共 9 套深浅配对语法高亮主题（搭配内置 One Pro 构成完整 10 套 Lume 主题体系）。"
+
+[[contributes.themes]]
+id = "xcode"
+name = "Apple Xcode"
+tagline = "苹果原生"
+path = "xcode.toml"
+
+[[contributes.themes]]
+id = "catppuccin"
+name = "Catppuccin"
+tagline = "柔和粉彩"
+path = "catppuccin.toml"
+
+[[contributes.themes]]
+id = "tokyo-night"
+name = "Tokyo Night"
+tagline = "现代霓虹"
+path = "tokyo-night.toml"
+
+[[contributes.themes]]
+id = "vitesse"
+name = "Vitesse"
+tagline = "极简清透"
+path = "vitesse.toml"
+
+[[contributes.themes]]
+id = "github"
+name = "GitHub"
+tagline = "清晰高对比"
+path = "github.toml"
+
+[[contributes.themes]]
+id = "rose-pine"
+name = "Rosé Pine"
+tagline = "暖调纸墨"
+path = "rose-pine.toml"
+
+[[contributes.themes]]
+id = "nord"
+name = "Nord"
+tagline = "北欧冷蓝"
+path = "nord.toml"
+
+[[contributes.themes]]
+id = "dracula"
+name = "Dracula"
+tagline = "鲜明高对比"
+path = "dracula.toml"
+
+[[contributes.themes]]
+id = "gruvbox"
+name = "Gruvbox"
+tagline = "复古暖纸"
+path = "gruvbox.toml"

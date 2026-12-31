@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Strip Git's editor comments before checking the UTF-8 message.
+if ! git stripspace --strip-comments < "$1" | perl -CSD -0777 -e '
+    my $msg = <STDIN> // "";
+    $msg =~ s/\r\n/\n/g;
+    exit 1 unless $msg =~ s/\A(?:feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert): (?=\S)//u;
+    my ($title) = split /\n/, $msg;
+    exit 1 unless $title =~ /\p{Han}/u;
+    exit 1 if $msg =~ /[^\p{Han}\p{Nd}\p{P}\p{Zs}\n]/u;
+'; then
+    cat >&2 <<'HELP'
+提交信息必须使用「类型: 中文描述」，英文冒号后留一个空格。
+类型不能带作用域或感叹号。标题和正文请使用中文，可包含数字和标点。
+例如  feat: 支持表格多选
+      fix: 修复草稿保存失败
+可用类型  feat fix docs style refactor perf test build ci chore revert
+HELP
+    exit 1
+fi

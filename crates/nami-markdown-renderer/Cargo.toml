@@ -1,0 +1,27 @@
+[package]
+name = "lume-markdown-renderer"
+version = "0.1.0"
+description = "Embeddable native Markdown layout and CPU painting"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+lume-core.workspace = true
+lume-plugin.workspace = true
+ropey.workspace = true
+lume-markdown.workspace = true
+lume-render.workspace = true
+lume-richtext.workspace = true
+lume-theme.workspace = true
+lume-syntax.workspace = true
+lume-typeset.workspace = true
+
+[dev-dependencies]
+lume-backend.workspace = true
+lume-cpui.workspace = true
+tempfile = "3"
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+.githooks/* text eol=lf
+
+# Markdown fixtures use trailing spaces for hard breaks and whitespace tests.
+testdata/markdown/markdown-full-self-test.md whitespace=-blank-at-eol
+testdata/markdown/epidemic-modeling/index.md whitespace=-blank-at-eol
