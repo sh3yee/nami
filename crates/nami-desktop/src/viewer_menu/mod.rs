@@ -28,6 +28,7 @@ pub(super) enum Command {
     TableEdit(&'static str),
     Open,
     OpenFolder,
+    CloseFolder,
     NewTab,
     NextTab,
     PrevTab,

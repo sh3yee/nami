@@ -46,6 +46,7 @@ pub(crate) enum ShellAction {
     ToggleWorkspaceSection,
     OpenFileDialog,
     OpenFolder,
+    CloseWorkspace,
     RefreshWorkspace,
     ToggleDir(PathBuf),
     OpenFile(PathBuf),
@@ -784,7 +785,12 @@ pub(crate) fn paint_shell(
     // 5. Floating Frosted AppActionMenu (upward from StatusBar `···`, or downward from TitleBar `···` when StatusBar is hidden).
     if state.app_menu_open || state.app_menu_t > VISIBLE_EPSILON {
         let menu_w = 264.0_f32.min((window.w - 16.0).max(160.0));
-        let menu_h = 398.0_f32.min((window.h - status_h - 16.0).max(120.0));
+        let base_h: f32 = if state.workspace_label.is_some() {
+            424.0
+        } else {
+            398.0
+        };
+        let menu_h = base_h.min((window.h - status_h - 16.0).max(120.0));
         let menu_rect = if state.status_bar_enabled {
             Rect::new(
                 window.x + 8.0,
@@ -1676,7 +1682,7 @@ fn build_explorer_island<'a>(
                         .when(dir_hov, |n| n.bg(chrome.hover_bg))
                         .hit(ShellAction::OpenFolder)
                         .child(icon_node(
-                            Icon::Folder,
+                            Icon::FolderOpen,
                             14.5,
                             1.5,
                             if dir_hov {
@@ -1818,14 +1824,27 @@ fn build_explorer_island<'a>(
     y_cursor += 8.0;
 
     if let Some(root_name) = state.workspace_label {
+        let ws_hdr_rect = Rect::new(island_rect.x + 8.0, y_cursor, island_rect.w - 16.0, 26.0);
+        let ws_close_rect = Rect::new(ws_hdr_rect.right() - 6.0 - 20.0, y_cursor + 3.0, 20.0, 20.0);
+        let ws_refresh_rect = Rect::new(ws_close_rect.x - 1.0 - 20.0, y_cursor + 3.0, 20.0, 20.0);
+        let ws_switch_rect = Rect::new(ws_refresh_rect.x - 1.0 - 20.0, y_cursor + 3.0, 20.0, 20.0);
+        let ws_hdr_hov = hovered(state.cursor, ws_hdr_rect);
+        let ws_switch_hov = hovered(state.cursor, ws_switch_rect);
+        let ws_refresh_hov = hovered(state.cursor, ws_refresh_rect);
+        let ws_close_hov = hovered(state.cursor, ws_close_rect);
+        let ws_label_chars = ((ws_hdr_rect.w - 94.0) / 7.0).floor().max(6.0) as usize;
         let ws_hdr = hstack()
             .w_full()
             .h(26.0)
             .px(6.0)
-            .gap(5.0)
+            .gap(4.0)
             .items_center()
             .rounded(7.0)
             .flex_shrink(0.0)
+            .when(
+                ws_hdr_hov && !ws_switch_hov && !ws_refresh_hov && !ws_close_hov,
+                |n| n.bg(chrome.hover_bg),
+            )
             .hit(ShellAction::ToggleWorkspaceSection)
             .child(icon_node(
                 if state.workspace_section_open {
@@ -1838,19 +1857,73 @@ fn build_explorer_island<'a>(
                 chrome.text_muted,
             ))
             .child(
-                text(truncate_chars(root_name, max_label_chars))
+                text(truncate_chars(root_name, ws_label_chars))
                     .text_size(11.5)
                     .color(chrome.text_muted)
                     .flex_1(),
             )
             .child(
-                box_()
-                    .size(20.0, 20.0)
-                    .rounded(5.0)
+                hstack()
+                    .gap(1.0)
                     .items_center()
-                    .justify_center()
-                    .hit(ShellAction::RefreshWorkspace)
-                    .child(icon_node(Icon::Refresh, 11.5, 1.5, chrome.text_muted)),
+                    .flex_shrink(0.0)
+                    .child(
+                        box_()
+                            .size(20.0, 20.0)
+                            .rounded(5.0)
+                            .items_center()
+                            .justify_center()
+                            .when(ws_switch_hov, |n| n.bg(chrome.hover_strong_bg))
+                            .hit(ShellAction::OpenFolder)
+                            .child(icon_node(
+                                Icon::FolderOpen,
+                                11.5,
+                                1.5,
+                                if ws_switch_hov {
+                                    chrome.text_primary
+                                } else {
+                                    chrome.text_muted
+                                },
+                            )),
+                    )
+                    .child(
+                        box_()
+                            .size(20.0, 20.0)
+                            .rounded(5.0)
+                            .items_center()
+                            .justify_center()
+                            .when(ws_refresh_hov, |n| n.bg(chrome.hover_strong_bg))
+                            .hit(ShellAction::RefreshWorkspace)
+                            .child(icon_node(
+                                Icon::Refresh,
+                                11.5,
+                                1.5,
+                                if ws_refresh_hov {
+                                    chrome.text_primary
+                                } else {
+                                    chrome.text_muted
+                                },
+                            )),
+                    )
+                    .child(
+                        box_()
+                            .size(20.0, 20.0)
+                            .rounded(5.0)
+                            .items_center()
+                            .justify_center()
+                            .when(ws_close_hov, |n| n.bg(chrome.hover_strong_bg))
+                            .hit(ShellAction::CloseWorkspace)
+                            .child(icon_node(
+                                Icon::Close,
+                                11.0,
+                                1.6,
+                                if ws_close_hov {
+                                    chrome.text_primary
+                                } else {
+                                    chrome.text_muted
+                                },
+                            )),
+                    ),
             );
         content = content.child(ws_hdr);
         y_cursor += 28.0;
@@ -2600,7 +2673,7 @@ fn build_app_action_menu<'a>(
         },
         Sep,
     }
-    let entries = [
+    let mut entries = vec![
         Entry::Item {
             label: tr("保存", "Save"),
             hint: "Ctrl+S",
@@ -2614,11 +2687,25 @@ fn build_app_action_menu<'a>(
             action: ShellAction::OpenFileDialog,
         },
         Entry::Item {
-            label: tr("打开文件夹…", "Open Folder…"),
+            label: if state.workspace_label.is_some() {
+                tr("更换文件夹…", "Switch Folder…")
+            } else {
+                tr("打开文件夹…", "Open Folder…")
+            },
             hint: "",
             checked: None,
             action: ShellAction::OpenFolder,
         },
+    ];
+    if state.workspace_label.is_some() {
+        entries.push(Entry::Item {
+            label: tr("关闭文件夹", "Close Folder"),
+            hint: "",
+            checked: None,
+            action: ShellAction::CloseWorkspace,
+        });
+    }
+    entries.extend([
         Entry::Item {
             label: tr("导出文档…", "Export…"),
             hint: "Ctrl+Alt+E",
@@ -2688,7 +2775,7 @@ fn build_app_action_menu<'a>(
             checked: None,
             action: ShellAction::OpenSettings,
         },
-    ];
+    ]);
 
     let mut list = vstack().w_full().h_full().p(5.0).rounded(10.0);
 
@@ -2889,6 +2976,17 @@ fn build_shell_context_menu<'a>(
                 tr("刷新目录", "Refresh"),
                 false,
                 ShellAction::RefreshWorkspace,
+            ));
+            entries.push(Entry::Sep);
+            entries.push(Entry::Item(
+                tr("更换文件夹…", "Switch Folder…"),
+                false,
+                ShellAction::OpenFolder,
+            ));
+            entries.push(Entry::Item(
+                tr("关闭文件夹", "Close Folder"),
+                false,
+                ShellAction::CloseWorkspace,
             ));
         }
     }

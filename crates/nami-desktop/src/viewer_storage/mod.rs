@@ -651,6 +651,13 @@ impl WorkspaceTree {
         self.refresh();
     }
 
+    /// Closes the current workspace folder and clears all loaded tree rows.
+    pub fn clear(&mut self) {
+        self.root = None;
+        self.expanded.clear();
+        self.rows.clear();
+    }
+
     pub fn toggle_dir(&mut self, dir: &Path) {
         if !self.expanded.remove(dir) {
             self.expanded.insert(dir.to_owned());
@@ -810,6 +817,14 @@ mod tests {
         save_session(&paths, &session).expect("save session");
         let restored = load_session(&paths).expect("load session");
         assert_eq!(restored, session);
+
+        let mut tree = WorkspaceTree::default();
+        tree.set_root(tmp.clone());
+        assert!(tree.root().is_some());
+        tree.clear();
+        assert!(tree.root().is_none());
+        assert!(tree.root_label().is_none());
+        assert!(tree.rows().is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

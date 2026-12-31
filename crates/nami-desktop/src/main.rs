@@ -701,7 +701,24 @@ impl Viewer {
         self.workspace.set_root(clean.clone());
         self.watcher.watch(Some(clean.clone()));
         self.prefs.workspace_dir = Some(clean);
+        self.prefs.workspace_section_open = true;
         self.schedule_session_save();
+    }
+
+    fn close_workspace(&mut self) {
+        if self.workspace.root().is_none() && self.prefs.workspace_dir.is_none() {
+            return;
+        }
+        self.workspace.clear();
+        self.watcher.watch(None);
+        self.prefs.workspace_dir = None;
+        self.sidebar_scroll_y = 0.0;
+        self.shell_menu = None;
+        self.app_menu_open = false;
+        self.persist_preferences();
+        self.persist_session();
+        self.refresh_plugin_host();
+        self.request_redraw();
     }
 
     fn schedule_session_save(&mut self) {
@@ -1382,9 +1399,13 @@ impl Viewer {
                 Command::Open,
             ),
             cmd_entry(
-                tr("打开文件夹（工作区）…", "Open Folder (Workspace)…").into(),
+                if self.workspace.root().is_some() {
+                    tr("更换文件夹（工作区）…", "Switch Folder (Workspace)…").into()
+                } else {
+                    tr("打开文件夹（工作区）…", "Open Folder (Workspace)…").into()
+                },
                 "",
-                "open folder workspace directory 打开 文件夹 工作区",
+                "open switch change folder workspace repo directory 打开 更换 切换 文件夹 工作区 仓库",
                 Command::OpenFolder,
             ),
             cmd_entry(
@@ -1564,6 +1585,17 @@ impl Viewer {
                 Command::ReloadPlugins,
             ),
         ];
+        if self.workspace.root().is_some() {
+            entries.insert(
+                3,
+                cmd_entry(
+                    tr("关闭文件夹（工作区）", "Close Folder (Workspace)").into(),
+                    "",
+                    "close folder workspace repo directory 关闭 文件夹 工作区 仓库",
+                    Command::CloseFolder,
+                ),
+            );
+        }
 
         // Dynamic theme packs contributed by installed external plugins.
         if self.prefs.active_theme_plugin.is_some() {
@@ -1943,6 +1975,7 @@ impl Viewer {
             }
             ShellAction::OpenFileDialog => self.dispatch(Command::Open),
             ShellAction::OpenFolder => self.dispatch(Command::OpenFolder),
+            ShellAction::CloseWorkspace => self.close_workspace(),
             ShellAction::RefreshWorkspace => {
                 self.workspace.refresh();
                 self.request_redraw();
@@ -4367,7 +4400,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 if let Some(path) = entry.path.as_deref()
                     && fs::is_file(path)
                 {
-                    viewer.open_or_focus_file(path);
+                    viewer.open_or_focus_file_with_workspace(path, false);
                     opened_idx = Some(viewer.active_tab);
                 } else if let Some(key) = entry.draft_key.as_deref()
                     && let Some(draft) = load_draft_by_key(&viewer.app_paths, key)

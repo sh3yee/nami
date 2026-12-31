@@ -334,7 +334,7 @@ impl PluginHost {
     pub fn refresh_status_items(&mut self, registry: &PluginRegistry, cwd: Option<&Path>) {
         self.status_labels.clear();
         for (_, item) in registry.active_status_items() {
-            let live = if !item.exec.is_empty() {
+            let live = if !item.exec.is_empty() && cwd.is_some() {
                 run_plugin_exec(&item.exec, cwd)
                     .ok()
                     .and_then(|lines| lines.into_iter().next())
@@ -397,12 +397,16 @@ impl PluginHost {
         for sec in &panel.sections {
             match sec.kind {
                 PanelSectionKind::List if !sec.exec.is_empty() => {
-                    let rows = match run_plugin_exec(&sec.exec, cwd) {
-                        Ok(mut lines) => {
-                            lines.truncate(sec.max_items.max(1));
-                            lines
+                    let rows = if cwd.is_some() {
+                        match run_plugin_exec(&sec.exec, cwd) {
+                            Ok(mut lines) => {
+                                lines.truncate(sec.max_items.max(1));
+                                lines
+                            }
+                            Err(_) => Vec::new(),
                         }
-                        Err(_) => Vec::new(),
+                    } else {
+                        Vec::new()
                     };
                     self.section_rows
                         .insert((panel_id.clone(), sec.id.clone()), rows);

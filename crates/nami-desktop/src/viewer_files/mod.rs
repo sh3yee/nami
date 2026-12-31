@@ -296,6 +296,10 @@ impl Viewer {
     }
 
     pub(super) fn open_or_focus_file(&mut self, path: &Path) {
+        self.open_or_focus_file_with_workspace(path, true);
+    }
+
+    pub(super) fn open_or_focus_file_with_workspace(&mut self, path: &Path, auto_workspace: bool) {
         let clean = canonical_clean(path);
         if let Some(existing) = self
             .tabs
@@ -321,7 +325,8 @@ impl Viewer {
                     self.active_tab = self.tabs.len() - 1;
                 }
                 self.prefs.record_recent(&clean);
-                if self.workspace.root().is_none()
+                if auto_workspace
+                    && self.workspace.root().is_none()
                     && let Some(parent) = clean.parent()
                 {
                     self.set_workspace_root(parent.to_owned());

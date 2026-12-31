@@ -137,6 +137,10 @@ impl Viewer {
             }
             Command::Open => self.choose_document(),
             Command::OpenFolder => self.choose_folder(),
+            Command::CloseFolder => {
+                self.close_workspace();
+                return;
+            }
             Command::NewTab => {
                 self.new_tab();
                 self.reset_caret_blink();
