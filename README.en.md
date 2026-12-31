@@ -34,7 +34,7 @@ Nami brings the writing experience of [Lume](https://github.com/sh3yee/lume) fro
 | Write a long document | Edit formatted text directly and select a passage to bring up formatting tools. Press `Ctrl+/` to inspect the Markdown or `F11` to hide the surrounding panels. |
 | Keep technical notes | Work with task lists, tables, footnotes, and code blocks. Add images, math, and Mermaid diagrams. Insert `[toc]` to generate a table of contents. |
 | Work across files | Browse files on the left, switch tabs in the center, and follow the outline and document statistics on the right. Syntax highlighting works in code files and fenced blocks. |
-| Recover edits | Reopen an automatically saved draft. If a file changes on disk, compare versions, save a separate copy, or keep your edits as a local draft. |
+| Unsaved edits & session restore | Closing the app preserves all open tabs and unsaved edits and restores them automatically on relaunch; closing an individual tab prompts whether to save. |
 | Set up your workspace | Choose light or dark mode independently of the standard and Liquid Glass interface styles. Adjust the font and writing width. |
 | Share a document | Export styled or unstyled HTML, a full-length PNG, or a PDF paginated for A4 paper. |
 
@@ -54,7 +54,7 @@ This opens the English README in Nami. Press `Ctrl+/` to switch views or `Ctrl+P
 
 Nami includes the One Pro code theme. The [sample plugins](plugins/README.md) add nine more themes with light and dark variants, plus Git tools for reviewing, staging, and committing changes. Press `Ctrl+,` and open **Plugins** to manage them.
 
-Nami keeps the Windows data directory at `%LOCALAPPDATA%\Lume` so existing preferences and drafts remain available. To try Nami with separate data and the repository’s plugins, open a new PowerShell session in the repository root and run the following commands.
+Nami keeps the Windows data directory at `%LOCALAPPDATA%\Lume` so existing preferences and sessions remain available. To try Nami with separate data and the repository’s plugins, open a new PowerShell session in the repository root and run the following commands.
 
 ```powershell
 $env:LUME_DATA_DIR = Join-Path $env:TEMP "nami-demo"

@@ -209,8 +209,11 @@ impl Viewer {
                 return;
             }
             Command::CloseActiveTab => {
-                if self.tabs.len() > 1 {
-                    let idx = self.active_tab;
+                let idx = self.active_tab;
+                if let Some(tab) = self.tabs.get(idx)
+                    && (self.tabs.len() > 1 || tab.path.is_some() || tab.markdown.is_dirty())
+                {
+                    self.pending_close_tab_ids.clear();
                     self.request_close_tab(idx, None);
                 }
                 return;
@@ -724,6 +727,7 @@ impl Viewer {
         let bare_key = event.key_without_modifiers();
         if ctrl && let Key::Character(key) = bare_key.as_ref() {
             if !alt && !shift && key == "w" {
+                self.pending_close_tab_ids.clear();
                 self.request_close_tab(self.active_tab, Some(event_loop));
                 return;
             }

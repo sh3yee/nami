@@ -21,6 +21,7 @@ mod viewer_storage;
 mod viewer_watcher;
 mod viewer_window;
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,8 +41,8 @@ use viewer_anim::{
 };
 use viewer_assets::{Loaded, Loader};
 use viewer_dialogs::{
-    ConfirmAction, ConfirmDialog, DropKind, DropNoticeBanner, PendingCloseTarget,
-    PluginPreviewDialog, PreviewAction, paint_file_drop_overlay,
+    ConfirmAction, ConfirmDialog, DropKind, DropNoticeBanner, PluginPreviewDialog, PreviewAction,
+    paint_file_drop_overlay,
 };
 use viewer_export::{EmojiPopup, ExportAction, ExportDialog};
 use viewer_find::FindBar;
@@ -53,15 +54,14 @@ use viewer_palette::{CommandPalette, PaletteAction, PaletteChoice, PaletteEntry}
 use viewer_plugins::{PluginActionOutcome, PluginHost, run_plugin_exec, summarize_exec_output};
 use viewer_settings::{SettingsAction, SettingsCategory, SettingsDialog, SettingsSnapshot};
 use viewer_shell::{
-    DraftSummary, MAX_PANEL_W, MIN_PANEL_W, ShellAction, ShellContextMenu, ShellHits,
-    ShellMenuKind, ShellState, TabSummary, compute_title_bar_tab_layout, editor_viewport,
-    paint_shell,
+    MAX_PANEL_W, MIN_PANEL_W, ShellAction, ShellContextMenu, ShellHits, ShellMenuKind, ShellState,
+    TabSummary, compute_title_bar_tab_layout, editor_viewport, paint_shell,
 };
 use viewer_storage::{
-    AppPaths, DiskVersion, DraftRecord, FileStamp, Fingerprint, InspectorTab, Preferences,
-    SessionRecord, SessionTabRecord, SidebarTab, WorkspaceTree, canonical_clean,
-    draft_key_for_path, draft_key_for_untitled, list_drafts, load_draft_by_key, load_preferences,
-    load_session, remove_draft, save_preferences, save_session, tr,
+    AppPaths, DiskVersion, FileStamp, Fingerprint, InspectorTab, Preferences, SessionRecord,
+    SessionTabRecord, SidebarTab, WorkspaceTree, canonical_clean, draft_key_for_path,
+    draft_key_for_untitled, list_drafts, load_draft_by_key, load_preferences, load_session,
+    read_document, remove_draft, save_preferences, save_session, tr,
 };
 use viewer_watcher::WorkspaceWatcher;
 use winit::application::ApplicationHandler;
@@ -226,7 +226,7 @@ struct Viewer {
     plugin_host: PluginHost,
     workspace: WorkspaceTree,
     watcher: WorkspaceWatcher,
-    cached_drafts: Vec<DraftRecord>,
+    pending_close_tab_ids: VecDeque<u64>,
     pending_bounds_save: Option<Instant>,
     pending_session_save: Option<Instant>,
     hovered_files: Vec<PathBuf>,
@@ -586,7 +586,7 @@ impl Viewer {
         let tab_owned: Vec<(String, bool)> = self
             .tabs
             .iter()
-            .map(|t| (t.display_title(), t.markdown.is_dirty()))
+            .map(|t| (t.display_title(), t.markdown.is_dirty() || t.path.is_some()))
             .collect();
         let key = tab_strip_layout_key(width, self.prefs.status_bar_enabled, &tab_owned);
         let tab_refs: Vec<(&str, bool)> = tab_owned.iter().map(|(s, d)| (s.as_str(), *d)).collect();
@@ -625,7 +625,7 @@ impl Viewer {
         let tab_owned: Vec<(String, bool)> = self
             .tabs
             .iter()
-            .map(|t| (t.display_title(), t.markdown.is_dirty()))
+            .map(|t| (t.display_title(), t.markdown.is_dirty() || t.path.is_some()))
             .collect();
         let tab_refs: Vec<(&str, bool)> = tab_owned.iter().map(|(s, d)| (s.as_str(), *d)).collect();
         let layout =
@@ -713,10 +713,10 @@ impl Viewer {
         let mut session_tabs = Vec::with_capacity(self.tabs.len());
         let mut active_mapped = 0usize;
         for idx in 0..self.tabs.len() {
+            // Flush every tab so dirty tabs persist their latest buffer snapshot and
+            // tabs undone back to clean delete any stale backup file.
+            self.flush_tab_draft(idx);
             let is_dirty = self.tabs[idx].markdown.is_dirty();
-            if is_dirty {
-                self.flush_tab_draft(idx);
-            }
             let tab = &self.tabs[idx];
             if tab.path.is_none() && !is_dirty {
                 continue;
@@ -837,19 +837,37 @@ impl Viewer {
         self.request_redraw();
     }
 
-    fn finalize_close_tab(&mut self, idx: usize, remove_existing_draft: bool) -> bool {
+    fn finalize_close_tab(&mut self, idx: usize) -> bool {
         if idx >= self.tabs.len() {
             return false;
         }
         let removed = self.tabs.remove(idx);
-        if remove_existing_draft {
-            remove_draft(&self.app_paths, &removed.draft_key);
-        }
-        self.refresh_drafts_cache();
+        let was_meaningful = removed.path.is_some() || removed.markdown.is_dirty();
+        remove_draft(&self.app_paths, &removed.draft_key);
         if self.tabs.is_empty() {
-            return true;
-        }
-        if self.active_tab >= self.tabs.len() {
+            if !was_meaningful {
+                return true;
+            }
+            // Closing the last real file or edited tab leaves a clean blank canvas instead of
+            // abruptly exiting the application.
+            let id = self.alloc_tab_id();
+            let style = self.current_style();
+            let mut blank = DocumentTab::new(
+                id,
+                MarkdownEditor::new(""),
+                None,
+                format!("{} {id}", tr("未命名", "Untitled")),
+                style,
+            );
+            blank
+                .markdown
+                .set_code_line_numbers(self.prefs.code_line_numbers);
+            blank
+                .markdown
+                .set_code_editor_options(self.prefs.code_editor_options());
+            self.tabs.push(blank);
+            self.active_tab = 0;
+        } else if self.active_tab >= self.tabs.len() {
             self.active_tab = self.tabs.len() - 1;
         } else if idx < self.active_tab {
             self.active_tab -= 1;
@@ -859,10 +877,19 @@ impl Viewer {
         self.sync_inspector_for_active_doc();
         self.check_external_changes();
         self.sync_images_if_changed();
-        self.schedule_session_save();
+        self.persist_session();
         self.refresh_title();
         self.request_redraw();
         false
+    }
+
+    fn process_next_pending_close_tab(&mut self, event_loop: Option<&ActiveEventLoop>) {
+        while let Some(tab_id) = self.pending_close_tab_ids.pop_front() {
+            if let Some(idx) = self.tabs.iter().position(|t| t.id == tab_id) {
+                self.request_close_tab(idx, event_loop);
+                return;
+            }
+        }
     }
 
     fn request_close_tab(&mut self, idx: usize, event_loop: Option<&ActiveEventLoop>) {
@@ -870,37 +897,35 @@ impl Viewer {
             return;
         };
         if !tab.markdown.is_dirty() {
-            self.flush_tab_draft(idx);
-            if self.finalize_close_tab(idx, true) {
+            if self.finalize_close_tab(idx) {
                 self.capture_window_bounds();
                 self.persist_preferences();
                 self.persist_session();
                 if let Some(el) = event_loop {
                     el.exit();
                 }
+                return;
             }
+            self.process_next_pending_close_tab(event_loop);
             return;
         }
-        let name = tab.display_title();
-        self.confirm_dialog
-            .open_unsaved(idx, name, PendingCloseTarget::Tab(idx));
+        if idx != self.active_tab {
+            self.switch_to_tab(idx);
+        }
+        self.app_menu_open = false;
+        self.shell_menu = None;
+        self.context_at = None;
+        self.popup_focus = None;
+        let name = self.tabs[idx].display_title();
+        self.confirm_dialog.open_unsaved(idx, name);
         self.sync_overlay_springs();
         self.request_redraw();
     }
 
+    /// Hot exit: closing the application window never prompts; it silently snapshots all open
+    /// tabs and unsaved edits so the exact workspace restores seamlessly on next launch.
     fn request_close_window(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(dirty_idx) = self.tabs.iter().position(|tab| tab.markdown.is_dirty()) {
-            self.switch_to_tab(dirty_idx);
-            let name = self.tabs[dirty_idx].display_title();
-            self.confirm_dialog
-                .open_unsaved(dirty_idx, name, PendingCloseTarget::Window);
-            self.sync_overlay_springs();
-            self.request_redraw();
-            return;
-        }
-        for idx in 0..self.tabs.len() {
-            self.flush_tab_draft(idx);
-        }
+        self.pending_close_tab_ids.clear();
         self.capture_window_bounds();
         self.persist_preferences();
         self.persist_session();
@@ -909,68 +934,34 @@ impl Viewer {
 
     fn apply_confirm_action(&mut self, action: ConfirmAction, event_loop: &ActiveEventLoop) {
         match action {
-            ConfirmAction::Cancel | ConfirmAction::ConflictToggleCompare => {}
-            ConfirmAction::UnsavedSave { tab_idx, target } => {
+            ConfirmAction::Cancel => {
+                self.pending_close_tab_ids.clear();
+            }
+            ConfirmAction::ConflictToggleCompare => {}
+            ConfirmAction::UnsavedSave { tab_idx } => {
                 if tab_idx < self.tabs.len() && self.save_tab(tab_idx, false) {
-                    match target {
-                        PendingCloseTarget::Tab(_) => {
-                            if self.finalize_close_tab(tab_idx, true) {
-                                self.capture_window_bounds();
-                                self.persist_preferences();
-                                event_loop.exit();
-                                return;
-                            }
-                        }
-                        PendingCloseTarget::Window => {
-                            self.request_close_window(event_loop);
-                            return;
-                        }
+                    if self.finalize_close_tab(tab_idx) {
+                        self.capture_window_bounds();
+                        self.persist_preferences();
+                        self.persist_session();
+                        event_loop.exit();
+                        return;
                     }
+                    self.process_next_pending_close_tab(Some(event_loop));
+                } else {
+                    self.pending_close_tab_ids.clear();
                 }
             }
-            ConfirmAction::UnsavedArchive { tab_idx, target } => {
+            ConfirmAction::UnsavedDiscard { tab_idx } => {
                 if tab_idx < self.tabs.len() {
-                    self.archive_tab_as_draft(tab_idx);
-                    self.tabs[tab_idx].markdown.mark_saved();
-                    match target {
-                        PendingCloseTarget::Tab(_) => {
-                            if self.finalize_close_tab(tab_idx, false) {
-                                self.capture_window_bounds();
-                                self.persist_preferences();
-                                event_loop.exit();
-                                return;
-                            }
-                        }
-                        PendingCloseTarget::Window => {
-                            self.request_close_window(event_loop);
-                            return;
-                        }
+                    if self.finalize_close_tab(tab_idx) {
+                        self.capture_window_bounds();
+                        self.persist_preferences();
+                        self.persist_session();
+                        event_loop.exit();
+                        return;
                     }
-                }
-            }
-            ConfirmAction::UnsavedDiscard { tab_idx, target } => {
-                if tab_idx < self.tabs.len() {
-                    remove_draft(&self.app_paths, &self.tabs[tab_idx].draft_key);
-                    self.tabs[tab_idx].markdown.mark_saved();
-                    match target {
-                        PendingCloseTarget::Tab(_) => {
-                            if self.finalize_close_tab(tab_idx, true) {
-                                self.capture_window_bounds();
-                                self.persist_preferences();
-                                event_loop.exit();
-                                return;
-                            }
-                        }
-                        PendingCloseTarget::Window => {
-                            self.request_close_window(event_loop);
-                            return;
-                        }
-                    }
-                }
-            }
-            ConfirmAction::ConflictArchive { tab_idx } => {
-                if tab_idx < self.tabs.len() {
-                    self.archive_tab_as_draft(tab_idx);
+                    self.process_next_pending_close_tab(Some(event_loop));
                 }
             }
             ConfirmAction::ConflictSaveAs { tab_idx } => {
@@ -1870,38 +1861,45 @@ impl Viewer {
             }
             ShellAction::SelectTab(idx) => self.switch_to_tab(idx),
             ShellAction::CloseTab(idx) => {
+                self.pending_close_tab_ids.clear();
                 self.request_close_tab(idx, Some(event_loop));
             }
             ShellAction::CloseOtherTabs(keep) => {
+                let Some(keep_id) = self.tabs.get(keep).map(|t| t.id) else {
+                    return;
+                };
+                self.pending_close_tab_ids.clear();
                 for idx in (0..self.tabs.len()).rev() {
-                    if idx != keep && !self.tabs[idx].markdown.is_dirty() {
-                        let _ = self.finalize_close_tab(idx, true);
+                    if self.tabs[idx].id != keep_id && !self.tabs[idx].markdown.is_dirty() {
+                        let _ = self.finalize_close_tab(idx);
                     }
                 }
-                if let Some(dirty_idx) = self
-                    .tabs
-                    .iter()
-                    .enumerate()
-                    .position(|(i, t)| i != keep && t.markdown.is_dirty())
-                {
-                    self.request_close_tab(dirty_idx, Some(event_loop));
+                for tab in &self.tabs {
+                    if tab.id != keep_id && tab.markdown.is_dirty() {
+                        self.pending_close_tab_ids.push_back(tab.id);
+                    }
                 }
+                self.process_next_pending_close_tab(Some(event_loop));
             }
             ShellAction::CloseTabsRight(from) => {
-                for idx in ((from + 1)..self.tabs.len()).rev() {
-                    if !self.tabs[idx].markdown.is_dirty() {
-                        let _ = self.finalize_close_tab(idx, true);
-                    }
+                if from + 1 >= self.tabs.len() {
+                    return;
                 }
-                if let Some(dirty_idx) = self
+                self.pending_close_tab_ids.clear();
+                let dirty_ids: Vec<u64> = self
                     .tabs
                     .iter()
-                    .enumerate()
                     .skip(from + 1)
-                    .find_map(|(i, t)| t.markdown.is_dirty().then_some(i))
-                {
-                    self.request_close_tab(dirty_idx, Some(event_loop));
+                    .filter(|t| t.markdown.is_dirty())
+                    .map(|t| t.id)
+                    .collect();
+                for idx in ((from + 1)..self.tabs.len()).rev() {
+                    if !self.tabs[idx].markdown.is_dirty() {
+                        let _ = self.finalize_close_tab(idx);
+                    }
                 }
+                self.pending_close_tab_ids.extend(dirty_ids);
+                self.process_next_pending_close_tab(Some(event_loop));
             }
             ShellAction::CreateFileIn(parent) => {
                 self.object_modal.open_create_file(parent);
@@ -1937,17 +1935,6 @@ impl Viewer {
                 self.prefs.tabs_section_open = !self.prefs.tabs_section_open;
                 self.persist_preferences();
                 self.request_redraw();
-            }
-            ShellAction::ToggleDraftsSection => {
-                self.prefs.drafts_section_open = !self.prefs.drafts_section_open;
-                self.persist_preferences();
-                self.request_redraw();
-            }
-            ShellAction::OpenDraft(key) => {
-                self.reopen_draft_by_key(&key);
-            }
-            ShellAction::DeleteDraft(key) => {
-                self.delete_draft_by_key(&key);
             }
             ShellAction::ToggleWorkspaceSection => {
                 self.prefs.workspace_section_open = !self.prefs.workspace_section_open;
@@ -2247,7 +2234,7 @@ impl Viewer {
         let tab_owned: Vec<(String, bool)> = self
             .tabs
             .iter()
-            .map(|t| (t.display_title(), t.markdown.is_dirty()))
+            .map(|t| (t.display_title(), t.markdown.is_dirty() || t.path.is_some()))
             .collect();
         let tab_key = tab_strip_layout_key(width, self.prefs.status_bar_enabled, &tab_owned);
         if self.tab_pill_layout_key != tab_key {
@@ -2474,16 +2461,19 @@ impl Viewer {
                 }
             })
         } else {
-            let tab_titles: Vec<(String, bool, bool, bool)> = self
+            let multi_tabs = self.tabs.len() > 1;
+            let tab_titles: Vec<(String, bool, bool, bool, bool)> = self
                 .tabs
                 .iter()
                 .enumerate()
                 .map(|(i, t)| {
+                    let dirty = t.markdown.is_dirty();
                     (
                         t.display_title(),
-                        t.markdown.is_dirty(),
+                        dirty,
                         i == active_idx,
                         t.markdown.is_code_file(),
+                        multi_tabs || t.path.is_some() || dirty,
                     )
                 })
                 .collect();
@@ -2683,19 +2673,12 @@ impl Viewer {
                 // 3. Pure-Rust `lume-cpui` Desktop Shell (TitleBar, Floating Glass Islands, StatusBar).
                 let tab_summaries: Vec<TabSummary<'_>> = tab_titles
                     .iter()
-                    .map(|(title, dirty, active, is_code)| TabSummary {
+                    .map(|(title, dirty, active, is_code, closable)| TabSummary {
                         title: title.as_str(),
                         dirty: *dirty,
                         active: *active,
                         is_code: *is_code,
-                    })
-                    .collect();
-                let draft_summaries: Vec<DraftSummary<'_>> = self
-                    .cached_drafts
-                    .iter()
-                    .map(|d| DraftSummary {
-                        key: d.key.as_str(),
-                        name: d.name.as_str(),
+                        closable: *closable,
                     })
                     .collect();
                 let plugin_status_badges = self.plugin_host.status_badges(&self.plugins);
@@ -2714,7 +2697,6 @@ impl Viewer {
                     sidebar_width: self.prefs.sidebar_width,
                     sidebar_scroll_y: self.sidebar_scroll_y,
                     tabs_section_open: self.prefs.tabs_section_open,
-                    drafts_section_open: self.prefs.drafts_section_open,
                     workspace_section_open: self.prefs.workspace_section_open,
                     inspector_open,
                     inspector_open_t,
@@ -2730,7 +2712,6 @@ impl Viewer {
                     shell_menu: self.shell_menu.as_ref(),
                     shell_menu_t: self.shell_menu_spring.value(),
                     tabs: &tab_summaries,
-                    drafts: &draft_summaries,
                     workspace_label: workspace_label.as_deref(),
                     tree_rows: self.workspace.rows(),
                     active_path: active_path.as_deref(),
@@ -3302,8 +3283,10 @@ impl Viewer {
         }
         if button == MouseButton::Middle {
             if let Some(idx) = self.shell_hits.tab_at(x, y)
-                && self.tabs.len() > 1
+                && let Some(tab) = self.tabs.get(idx)
+                && (self.tabs.len() > 1 || tab.path.is_some() || tab.markdown.is_dirty())
             {
+                self.pending_close_tab_ids.clear();
                 self.request_close_tab(idx, None);
             }
             return;
@@ -4142,7 +4125,6 @@ impl ApplicationHandler<AppEvent> for Viewer {
         }
 
         if let Some(tab) = self.tabs.get(self.active_tab)
-            && tab.markdown.is_dirty()
             && tab.draft_saved_rev != tab.markdown.revision()
             && let Some(edit_at) = tab.last_edit_at
         {
@@ -4174,7 +4156,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let app_paths = AppPaths::resolve();
     let prefs = load_preferences(&app_paths);
     prefs.language.apply();
-    let cached_drafts = list_drafts(&app_paths);
     let plugin_dirs = if let Some(override_dir) =
         std::env::var_os("LUME_PLUGINS_DIR").filter(|v| !v.is_empty())
     {
@@ -4294,7 +4275,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         prefs,
         workspace,
         watcher,
-        cached_drafts,
+        pending_close_tab_ids: VecDeque::new(),
         pending_bounds_save: None,
         pending_session_save: None,
         hovered_files: Vec::new(),
@@ -4390,9 +4371,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     opened_idx = Some(viewer.active_tab);
                 } else if let Some(key) = entry.draft_key.as_deref()
                     && let Some(draft) = load_draft_by_key(&viewer.app_paths, key)
-                    && !draft.content.is_empty()
+                    && (entry.path.is_some() || !draft.content.is_empty())
                 {
                     let id = viewer.alloc_tab_id();
+                    if let Some(n) = draft
+                        .name
+                        .rsplit_once(' ')
+                        .and_then(|(_, tail)| tail.parse::<u64>().ok())
+                    {
+                        viewer.next_tab_id = viewer.next_tab_id.max(n.saturating_add(1));
+                    }
                     let style = viewer.current_style();
                     let mut markdown = MarkdownEditor::from_draft("", &draft.content);
                     markdown.set_code_line_numbers(viewer.prefs.code_line_numbers);
@@ -4433,14 +4421,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
 
-        // Recover any remaining unarchived crash drafts automatically on clean launch.
-        let drafts = list_drafts(&viewer.app_paths);
-        let mut recovered_crash = false;
-        for draft in drafts {
-            if draft.key.starts_with("archived-") {
+        // Silently restore any remaining hot-exit / crash-recovery buffer snapshots.
+        let backups = list_drafts(&viewer.app_paths);
+        let mut recovered_any = false;
+        for backup in backups {
+            if backup.key.starts_with("archived-") {
                 continue;
             }
-            if let Some(path) = draft.path.as_deref()
+            if let Some(path) = backup.path.as_deref()
                 && fs::is_file(path)
             {
                 let clean = canonical_clean(path);
@@ -4451,23 +4439,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 {
                     continue;
                 }
+                if let Ok((disk_source, _, _)) = read_document(&clean)
+                    && disk_source == backup.content
+                {
+                    remove_draft(&viewer.app_paths, &backup.key);
+                    continue;
+                }
                 viewer.open_or_focus_file(path);
-                recovered_crash = true;
-            } else if !draft.content.is_empty()
-                && !viewer.tabs.iter().any(|tab| tab.draft_key == draft.key)
+                recovered_any = true;
+            } else if !backup.content.is_empty()
+                && !viewer.tabs.iter().any(|tab| tab.draft_key == backup.key)
             {
                 let id = viewer.alloc_tab_id();
+                if let Some(n) = backup
+                    .name
+                    .rsplit_once(' ')
+                    .and_then(|(_, tail)| tail.parse::<u64>().ok())
+                {
+                    viewer.next_tab_id = viewer.next_tab_id.max(n.saturating_add(1));
+                }
                 let style = viewer.current_style();
-                let mut markdown = MarkdownEditor::from_draft("", &draft.content);
+                let mut markdown = MarkdownEditor::from_draft("", &backup.content);
                 markdown.set_code_line_numbers(viewer.prefs.code_line_numbers);
                 markdown.set_code_editor_options(viewer.prefs.code_editor_options());
-                let mut tab = DocumentTab::new(id, markdown, None, draft.name, style);
-                tab.draft_key = draft.key;
+                let mut tab = DocumentTab::new(id, markdown, None, backup.name, style);
+                tab.draft_key = backup.key;
                 if viewer.tabs.len() == 1
                     && viewer.tabs[0].path.is_none()
                     && !viewer.tabs[0].markdown.is_dirty()
                     && !restored_any
-                    && !recovered_crash
+                    && !recovered_any
                 {
                     viewer.tabs[0] = tab;
                     viewer.active_tab = 0;
@@ -4475,12 +4476,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     viewer.tabs.push(tab);
                     viewer.active_tab = viewer.tabs.len() - 1;
                 }
-                recovered_crash = true;
+                recovered_any = true;
             }
         }
-        if recovered_crash {
-            viewer.set_status_notice(tr("已恢复未保存草稿", "Recovered unsaved drafts"));
-        }
+        let _ = recovered_any;
     }
 
     viewer.sync_inspector_for_active_doc();

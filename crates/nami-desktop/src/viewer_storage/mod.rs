@@ -1,4 +1,4 @@
-//! Pure-Rust persistence, atomic saving, crash-recovery drafts, external change detection,
+//! Pure-Rust persistence, atomic saving, hot-exit session restore, external change detection,
 //! and workspace file tree built on `lume-backend`.
 
 mod document;
@@ -172,9 +172,6 @@ pub(crate) struct Preferences {
     /// Whether the "Tabs" section in the left Explorer is expanded.
     #[serde(default = "default_true")]
     pub tabs_section_open: bool,
-    /// Whether the "Drafts" section in the left Explorer is expanded.
-    #[serde(default = "default_true")]
-    pub drafts_section_open: bool,
     /// Whether the workspace folder section in the left Explorer is expanded.
     #[serde(default = "default_true")]
     pub workspace_section_open: bool,
@@ -259,7 +256,6 @@ impl Default for Preferences {
             inspector_tab: InspectorTab::Outline,
             inspector_width: default_panel_width(),
             tabs_section_open: true,
-            drafts_section_open: true,
             workspace_section_open: true,
             window_width: None,
             window_height: None,
@@ -754,7 +750,6 @@ mod tests {
             language: UiLanguage::EnUs,
             tabs_enabled: false,
             status_bar_enabled: false,
-            drafts_section_open: true,
             window_width: Some(1440),
             window_height: Some(900),
             window_x: Some(120),

@@ -13,8 +13,8 @@ use winit::window::Window;
 
 use super::viewer_storage::{
     DiskVersion, DocumentSave, DraftRecord, canonical_clean, disk_version, draft_key_for_path,
-    file_stamp, list_drafts, load_draft_by_key, load_draft_for_path, now_millis, read_document,
-    remove_draft, save_document_version, save_draft, tr,
+    file_stamp, load_draft_for_path, now_millis, read_document, remove_draft,
+    save_document_version, save_draft, tr,
 };
 use super::{DocumentTab, TITLE, Viewer};
 
@@ -153,7 +153,6 @@ impl Viewer {
             .tabs
             .iter()
             .any(|other| other.path.as_ref() == Some(&path))
-            || load_draft_for_path(&self.app_paths, &path).is_some()
         {
             self.show_error(
                 t!("viewer-save-conflict"),
@@ -202,6 +201,9 @@ impl Viewer {
         let old_key = &self.tabs[idx].draft_key;
         let new_key = draft_key_for_path(&clean);
         remove_draft(&self.app_paths, old_key);
+        if new_key != *old_key {
+            remove_draft(&self.app_paths, &new_key);
+        }
         {
             let tab = &mut self.tabs[idx];
             tab.path = Some(clean.clone());
@@ -226,7 +228,6 @@ impl Viewer {
         } else {
             self.workspace.refresh();
         }
-        self.refresh_drafts_cache();
         self.refresh_plugin_host();
         if moved && idx == self.active_tab {
             self.active_mut().markdown.clear_images();
@@ -261,65 +262,6 @@ impl Viewer {
             disk_text,
         );
         false
-    }
-
-    pub(super) fn archive_tab_as_draft(&mut self, idx: usize) {
-        let Some(tab) = self.tabs.get(idx) else {
-            return;
-        };
-        let key = format!("archived-{}-{}", now_millis(), tab.id);
-        let record = DraftRecord {
-            key,
-            path: None,
-            name: tab.display_title(),
-            content: tab.markdown.markdown(),
-            saved_at_ms: now_millis(),
-            base_fingerprint: None,
-        };
-        let _ = save_draft(&self.app_paths, &record);
-        remove_draft(&self.app_paths, &tab.draft_key);
-        self.refresh_drafts_cache();
-        self.set_status_notice(tr("已保留为本地草稿", "Saved as local draft"));
-    }
-
-    pub(super) fn reopen_draft_by_key(&mut self, key: &str) {
-        let Some(record) = load_draft_by_key(&self.app_paths, key) else {
-            self.refresh_drafts_cache();
-            return;
-        };
-        if let Some(path) = record.path.as_deref()
-            && fs::is_file(path)
-        {
-            self.open_or_focus_file(path);
-            return;
-        }
-        let id = self.alloc_tab_id();
-        let style = self.current_style();
-        let mut markdown = MarkdownEditor::from_draft("", &record.content);
-        markdown.set_code_line_numbers(self.prefs.code_line_numbers);
-        markdown.set_code_editor_options(self.prefs.code_editor_options());
-        let mut tab = DocumentTab::new(id, markdown, None, record.name, style);
-        tab.draft_key = record.key;
-        self.prepare_tab_switch();
-        self.tabs.push(tab);
-        self.active_tab = self.tabs.len() - 1;
-        self.reset_transient_ui();
-        self.sync_tab_pill(true);
-        self.sync_inspector_for_active_doc();
-        self.schedule_session_save();
-        self.refresh_title();
-        self.request_redraw();
-    }
-
-    pub(super) fn delete_draft_by_key(&mut self, key: &str) {
-        remove_draft(&self.app_paths, key);
-        self.refresh_drafts_cache();
-        self.set_status_notice(tr("已删除草稿", "Draft deleted"));
-        self.request_redraw();
-    }
-
-    pub(super) fn refresh_drafts_cache(&mut self) {
-        self.cached_drafts = list_drafts(&self.app_paths);
     }
 
     pub(super) fn choose_document(&mut self) {
@@ -367,7 +309,7 @@ impl Viewer {
             && self.tabs[0].path.is_none()
             && !self.tabs[0].markdown.is_dirty();
         match self.load_tab_from_disk(&clean) {
-            Ok((tab, recovered)) => {
+            Ok(tab) => {
                 if reuse_single_clean {
                     let old_key = self.tabs[0].draft_key.clone();
                     remove_draft(&self.app_paths, &old_key);
@@ -391,9 +333,6 @@ impl Viewer {
                 self.refresh_plugin_host();
                 self.reload_images();
                 self.schedule_session_save();
-                if recovered {
-                    self.set_status_notice(tr("已恢复未保存草稿", "Recovered unsaved draft"));
-                }
                 self.refresh_title();
                 self.request_redraw();
             }
@@ -401,10 +340,7 @@ impl Viewer {
         }
     }
 
-    pub(super) fn load_tab_from_disk(
-        &mut self,
-        clean: &Path,
-    ) -> std::io::Result<(DocumentTab, bool)> {
+    pub(super) fn load_tab_from_disk(&mut self, clean: &Path) -> std::io::Result<DocumentTab> {
         let (disk_source, stamp, fingerprint) = read_document(clean)?;
         let id = self.alloc_tab_id();
         let name = clean
@@ -412,9 +348,13 @@ impl Viewer {
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| "未命名.md".into());
         let style = self.current_style();
-        let draft = load_draft_for_path(&self.app_paths, clean)
-            .filter(|draft| draft.content != disk_source);
-        let recovered = draft.is_some();
+        let draft = match load_draft_for_path(&self.app_paths, clean) {
+            Some(backup) if backup.content == disk_source => {
+                remove_draft(&self.app_paths, &backup.key);
+                None
+            }
+            other => other,
+        };
         let base_fingerprint = draft
             .as_ref()
             .map_or(Some(fingerprint), |draft| draft.base_fingerprint);
@@ -433,7 +373,7 @@ impl Viewer {
         tab.externally_modified = base_fingerprint != Some(fingerprint);
         tab.markdown
             .set_code_line_numbers(self.prefs.code_line_numbers);
-        Ok((tab, recovered))
+        Ok(tab)
     }
 
     pub(super) fn check_external_changes(&mut self) {
@@ -489,7 +429,6 @@ impl Viewer {
         match read_document(path) {
             Ok((fresh, stamp, fingerprint)) => {
                 remove_draft(&self.app_paths, &self.tabs[idx].draft_key);
-                self.refresh_drafts_cache();
                 self.apply_disk_version(idx, &fresh, stamp, fingerprint);
                 self.set_status_notice(tr("已重新加载磁盘文件", "Reloaded from disk"));
                 true
@@ -539,13 +478,14 @@ impl Viewer {
             if tab.draft_saved_rev != rev {
                 remove_draft(&self.app_paths, &tab.draft_key);
                 tab.draft_saved_rev = rev;
-                self.refresh_drafts_cache();
+                tab.last_edit_at = None;
             }
             return;
         }
         if tab.draft_saved_rev == rev {
             return;
         }
+        let is_untitled = tab.path.is_none();
         let record = DraftRecord {
             key: tab.draft_key.clone(),
             path: tab.path.clone(),
@@ -557,15 +497,16 @@ impl Viewer {
         if save_draft(&self.app_paths, &record).is_ok() {
             tab.draft_saved_rev = rev;
             tab.last_edit_at = None;
-            self.refresh_drafts_cache();
+            if is_untitled {
+                self.schedule_session_save();
+            }
         }
     }
 
     pub(super) fn maybe_autosave_draft(&mut self) {
         let now = Instant::now();
         let should_flush = self.tabs.get(self.active_tab).is_some_and(|tab| {
-            tab.markdown.is_dirty()
-                && tab.draft_saved_rev != tab.markdown.revision()
+            tab.draft_saved_rev != tab.markdown.revision()
                 && tab
                     .last_edit_at
                     .is_some_and(|at| now.duration_since(at).as_millis() >= 1200)

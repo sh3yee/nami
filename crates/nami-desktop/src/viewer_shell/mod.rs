@@ -43,10 +43,7 @@ pub(crate) enum ShellAction {
     ToggleInspector,
     ToggleAppMenu,
     ToggleTabsSection,
-    ToggleDraftsSection,
     ToggleWorkspaceSection,
-    OpenDraft(String),
-    DeleteDraft(String),
     OpenFileDialog,
     OpenFolder,
     RefreshWorkspace,
@@ -133,12 +130,7 @@ pub(crate) struct TabSummary<'a> {
     pub dirty: bool,
     pub active: bool,
     pub is_code: bool,
-}
-
-/// Summary descriptor for one local archived/recovery draft shown in the Explorer Drafts section.
-pub(crate) struct DraftSummary<'a> {
-    pub key: &'a str,
-    pub name: &'a str,
+    pub closable: bool,
 }
 
 /// Complete immutable snapshot passed into [`paint_shell`] each frame.
@@ -155,7 +147,6 @@ pub(crate) struct ShellState<'a> {
     pub sidebar_width: f32,
     pub sidebar_scroll_y: f32,
     pub tabs_section_open: bool,
-    pub drafts_section_open: bool,
     pub workspace_section_open: bool,
     pub inspector_open: bool,
     pub inspector_open_t: f32,
@@ -171,7 +162,6 @@ pub(crate) struct ShellState<'a> {
     pub shell_menu: Option<&'a ShellContextMenu>,
     pub shell_menu_t: f32,
     pub tabs: &'a [TabSummary<'a>],
-    pub drafts: &'a [DraftSummary<'a>],
     pub workspace_label: Option<&'a str>,
     pub tree_rows: &'a [TreeRow],
     pub active_path: Option<&'a Path>,
@@ -563,7 +553,11 @@ pub(crate) fn paint_shell(
     let title_rect = Rect::new(window.x, window.y, window.w, TITLE_BAR_H);
     hits.title_bar_rect = title_rect;
     frame.rect(title_rect, chrome.shell_bg);
-    let tab_inputs: Vec<(&str, bool)> = state.tabs.iter().map(|t| (t.title, t.dirty)).collect();
+    let tab_inputs: Vec<(&str, bool)> = state
+        .tabs
+        .iter()
+        .map(|t| (t.title, t.dirty || t.closable))
+        .collect();
     let tab_layout =
         compute_title_bar_tab_layout(window.w, &tab_inputs, state.status_bar_enabled, |s| {
             frame.measure(FontKind::Ui, 12.0, s)
@@ -920,7 +914,8 @@ fn build_title_bar<'a>(
             } else {
                 chrome.text_muted
             };
-            let has_trailing = multi || tab.dirty;
+            let can_close = multi || tab.closable;
+            let has_trailing = can_close || tab.dirty;
 
             let mut item = hstack()
                 .w(tab_w)
@@ -944,14 +939,14 @@ fn build_title_bar<'a>(
                 .child(icon_node(file_icon, 13.0, 1.5, icon_color))
                 .child(text(title_str).text_size(12.0).color(label_color).flex_1());
 
-            if tab.dirty && (!multi || !is_hov) {
+            if tab.dirty && (!can_close || !is_hov) {
                 let mut dot = box_()
                     .size(16.0, 16.0)
                     .rounded(5.0)
                     .items_center()
                     .justify_center()
                     .flex_shrink(0.0);
-                if multi {
+                if can_close {
                     dot = dot.hit(ShellAction::CloseTab(idx));
                 }
                 item = item.child(
@@ -963,7 +958,7 @@ fn build_title_bar<'a>(
                             .flex_shrink(0.0),
                     ),
                 );
-            } else if multi && (tab.active || is_hov) {
+            } else if can_close && (tab.active || is_hov) {
                 let close_rect = Rect::new(
                     raw_tab_rect.right() - 21.0,
                     raw_tab_rect.y + 4.0,
@@ -992,7 +987,7 @@ fn build_title_bar<'a>(
                             },
                         )),
                 );
-            } else if multi {
+            } else if can_close {
                 // Keep trailing close-slot width reserved on inactive tabs so switching never shifts neighbors.
                 item = item.child(box_().size(16.0, 16.0).flex_shrink(0.0));
             }
@@ -1792,7 +1787,7 @@ fn build_explorer_island<'a>(
                         .flex_1(),
                 );
 
-            if state.tabs.len() > 1 && (tab.active || is_hov) {
+            if (state.tabs.len() > 1 || tab.closable) && (tab.active || is_hov) {
                 row = row.child(
                     box_()
                         .size(18.0, 18.0)
@@ -1815,76 +1810,6 @@ fn build_explorer_island<'a>(
             }
             content = content.child(row);
             y_cursor += 30.0;
-        }
-    }
-
-    // Collapsible "草稿" (Drafts) section matching `DraftList.vue` when local drafts exist.
-    if !state.drafts.is_empty() {
-        content = content.child(box_().h(4.0).flex_shrink(0.0));
-        y_cursor += 6.0;
-        let drafts_hdr_rect = Rect::new(island_rect.x + 8.0, y_cursor, island_rect.w - 16.0, 26.0);
-        let drafts_hdr_hov = hovered(state.cursor, drafts_hdr_rect);
-        let drafts_title = format!("{} ({})", tr("草稿", "Drafts"), state.drafts.len());
-        content = content.child(
-            hstack()
-                .w_full()
-                .h(26.0)
-                .px(6.0)
-                .gap(5.0)
-                .items_center()
-                .rounded(7.0)
-                .flex_shrink(0.0)
-                .when(drafts_hdr_hov, |n| n.bg(chrome.hover_bg))
-                .hit(ShellAction::ToggleDraftsSection)
-                .child(icon_node(
-                    if state.drafts_section_open {
-                        Icon::ChevronDown
-                    } else {
-                        Icon::ChevronRight
-                    },
-                    12.0,
-                    1.6,
-                    chrome.text_muted,
-                ))
-                .child(text(drafts_title).text_size(11.5).color(chrome.text_muted)),
-        );
-        y_cursor += 28.0;
-
-        if state.drafts_section_open {
-            for draft in state.drafts {
-                let row_rect = Rect::new(island_rect.x + 8.0, y_cursor, island_rect.w - 16.0, 27.0);
-                let is_hov = hovered(state.cursor, row_rect);
-                let mut row = hstack()
-                    .w_full()
-                    .h(27.0)
-                    .px(8.0)
-                    .gap(7.0)
-                    .items_center()
-                    .rounded(7.0)
-                    .flex_shrink(0.0)
-                    .overflow_hidden()
-                    .when(is_hov, |n| n.bg(chrome.hover_bg))
-                    .hit(ShellAction::OpenDraft(draft.key.to_owned()))
-                    .child(icon_node(Icon::FileText, 13.5, 1.5, chrome.text_muted))
-                    .child(
-                        text(truncate_chars(draft.name, max_label_chars))
-                            .text_size(12.0)
-                            .color(chrome.text_secondary)
-                            .flex_1(),
-                    );
-                row = row.child(
-                    box_()
-                        .size(18.0, 18.0)
-                        .rounded(5.0)
-                        .items_center()
-                        .justify_center()
-                        .flex_shrink(0.0)
-                        .hit(ShellAction::DeleteDraft(draft.key.to_owned()))
-                        .child(icon_node(Icon::Close, 9.5, 1.6, chrome.text_muted)),
-                );
-                content = content.child(row);
-                y_cursor += 29.0;
-            }
         }
     }
 

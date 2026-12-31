@@ -19,35 +19,17 @@ use super::viewer_files::is_image_path;
 use super::viewer_plugins::PluginPreviewPayload;
 use super::viewer_storage::{DiskVersion, is_supported_file, tr};
 
-/// What operation triggered an unsaved-changes confirmation prompt.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PendingCloseTarget {
-    /// Close a single document tab.
-    Tab(usize),
-    /// Close all dirty tabs and exit the window.
-    Window,
-}
-
 /// Interactive action emitted when the user confirms or dismisses a modal dialog.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ConfirmAction {
     Cancel,
     UnsavedSave {
         tab_idx: usize,
-        target: PendingCloseTarget,
-    },
-    UnsavedArchive {
-        tab_idx: usize,
-        target: PendingCloseTarget,
     },
     UnsavedDiscard {
         tab_idx: usize,
-        target: PendingCloseTarget,
     },
     ConflictToggleCompare,
-    ConflictArchive {
-        tab_idx: usize,
-    },
     ConflictSaveAs {
         tab_idx: usize,
     },
@@ -65,7 +47,6 @@ enum DialogState {
     Unsaved {
         tab_idx: usize,
         file_name: String,
-        target: PendingCloseTarget,
     },
     Conflict {
         tab_idx: usize,
@@ -94,12 +75,8 @@ impl ConfirmDialog {
         self.state.is_some()
     }
 
-    pub fn open_unsaved(&mut self, tab_idx: usize, file_name: String, target: PendingCloseTarget) {
-        self.state = Some(DialogState::Unsaved {
-            tab_idx,
-            file_name,
-            target,
-        });
+    pub fn open_unsaved(&mut self, tab_idx: usize, file_name: String) {
+        self.state = Some(DialogState::Unsaved { tab_idx, file_name });
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -160,12 +137,9 @@ impl ConfirmDialog {
             }
             NamedKey::Enter => {
                 let action = match state {
-                    DialogState::Unsaved {
-                        tab_idx, target, ..
-                    } => ConfirmAction::UnsavedSave {
-                        tab_idx: *tab_idx,
-                        target: *target,
-                    },
+                    DialogState::Unsaved { tab_idx, .. } => {
+                        ConfirmAction::UnsavedSave { tab_idx: *tab_idx }
+                    }
                     DialogState::Conflict {
                         tab_idx,
                         path,
@@ -242,7 +216,7 @@ impl ConfirmDialog {
         );
 
         let (panel_w, panel_h) = match state {
-            DialogState::Unsaved { .. } => (512.0_f32.min((window.w - 32.0).max(320.0)), 188.0),
+            DialogState::Unsaved { .. } => (448.0_f32.min((window.w - 32.0).max(320.0)), 180.0),
             DialogState::Conflict { comparing, .. } => {
                 if *comparing {
                     (
@@ -275,11 +249,9 @@ impl ConfirmDialog {
             t,
             |f| {
                 let tree = match state {
-                    DialogState::Unsaved {
-                        tab_idx,
-                        file_name,
-                        target,
-                    } => build_unsaved_tree(chrome, *tab_idx, file_name, *target, cursor),
+                    DialogState::Unsaved { tab_idx, file_name } => {
+                        build_unsaved_tree(chrome, *tab_idx, file_name, cursor)
+                    }
                     DialogState::Conflict {
                         tab_idx,
                         path,
@@ -361,15 +333,14 @@ fn build_unsaved_tree<'a>(
     chrome: LumeChrome,
     tab_idx: usize,
     file_name: &'a str,
-    target: PendingCloseTarget,
     _cursor: Option<(f32, f32)>,
 ) -> Node<'a, ConfirmAction> {
-    let title = tr("如何处理未保存的修改？", "How to handle unsaved changes?");
+    let title = tr("是否保存修改？", "Save changes?");
     let desc = format!(
         "“{file_name}” {}",
         tr(
-            "有未保存的修改，放弃后无法恢复。",
-            "has unsaved edits. Discarded edits cannot be restored."
+            "有未保存的修改，不保存将会丢失这些更改。",
+            "has unsaved edits. Your changes will be lost if you don't save them."
         )
     );
     vstack()
@@ -417,24 +388,17 @@ fn build_unsaved_tree<'a>(
                 ))
                 .child(action_button(
                     chrome,
-                    tr("保留为草稿", "Save Draft"),
-                    false,
-                    false,
-                    ConfirmAction::UnsavedArchive { tab_idx, target },
-                ))
-                .child(action_button(
-                    chrome,
-                    tr("放弃修改", "Discard"),
+                    tr("不保存", "Don't Save"),
                     false,
                     true,
-                    ConfirmAction::UnsavedDiscard { tab_idx, target },
+                    ConfirmAction::UnsavedDiscard { tab_idx },
                 ))
                 .child(action_button(
                     chrome,
                     tr("保存", "Save"),
                     true,
                     false,
-                    ConfirmAction::UnsavedSave { tab_idx, target },
+                    ConfirmAction::UnsavedSave { tab_idx },
                 )),
         )
 }
@@ -576,13 +540,6 @@ fn build_conflict_tree<'a>(
     }
     actions = actions
         .child(spacer())
-        .child(action_button(
-            chrome,
-            tr("保留为草稿", "Save Draft"),
-            false,
-            false,
-            ConfirmAction::ConflictArchive { tab_idx },
-        ))
         .child(action_button(
             chrome,
             tr("另存为", "Save As"),
@@ -1348,6 +1305,25 @@ mod tests {
         });
         assert!(dlg.is_open());
         assert_eq!(dlg.handle_key(NamedKey::Escape), Some(PreviewAction::Close));
+        assert!(!dlg.is_open());
+    }
+
+    #[test]
+    fn unsaved_dialog_confirms_save_on_enter_and_cancels_on_escape() {
+        let mut dlg = ConfirmDialog::default();
+        dlg.open_unsaved(2, "notes.md".into());
+        assert!(dlg.is_open());
+        assert_eq!(
+            dlg.handle_key(NamedKey::Enter),
+            Some(ConfirmAction::UnsavedSave { tab_idx: 2 })
+        );
+        assert!(!dlg.is_open());
+
+        dlg.open_unsaved(1, "README.md".into());
+        assert_eq!(
+            dlg.handle_key(NamedKey::Escape),
+            Some(ConfirmAction::Cancel)
+        );
         assert!(!dlg.is_open());
     }
 }

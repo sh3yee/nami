@@ -792,8 +792,8 @@ fn build_general_panel<'a>(
                 toggles,
                 tr("显示左侧资源管理器", "Show left Explorer island"),
                 tr(
-                    "以悬浮毛玻璃浮岛显示打开的标签页、草稿与工作区文件树（Ctrl+Shift+E）。",
-                    "Display tabs, drafts, and workspace tree in left frosted island (Ctrl+Shift+E).",
+                    "以悬浮毛玻璃浮岛显示打开的标签页与工作区文件树（Ctrl+Shift+E）。",
+                    "Display open tabs and workspace tree in left frosted island (Ctrl+Shift+E).",
                 ),
                 p.sidebar_open,
                 SettingsAction::SetSidebarOpen(!p.sidebar_open),
