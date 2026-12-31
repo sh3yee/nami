@@ -3,6 +3,7 @@
 //! aligned with Lume's `UnsavedChangesDialog.vue` and `ExternalConflictDialog.vue`.
 
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 use lume_backend::fs;
 use lume_cpui::{
@@ -12,7 +13,24 @@ use lume_cpui::{
 use lume_markdown_renderer::{
     Color, FontKind, Frame, InterfaceStyle, LumeChrome, MarkdownStyle, PreviewFormat, Rect,
 };
+use lume_render::Faux;
 use winit::keyboard::NamedKey;
+
+const ALERT_ICON_PNG: &[u8] = include_bytes!("../../assets/icon.png");
+
+/// Lazily decodes and downsamples Nami's high-resolution app icon once to 160×160 straight RGBA
+/// for crisp `HiDPI` rendering in native-style confirmation alerts.
+fn alert_app_icon() -> Option<&'static (u32, u32, Vec<u8>)> {
+    static ICON: OnceLock<Option<(u32, u32, Vec<u8>)>> = OnceLock::new();
+    ICON.get_or_init(|| {
+        let img = image::load_from_memory(ALERT_ICON_PNG).ok()?;
+        let resized = img.resize_exact(160, 160, image::imageops::FilterType::Lanczos3);
+        let rgba = resized.to_rgba8();
+        let (w, h) = rgba.dimensions();
+        Some((w, h, rgba.into_raw()))
+    })
+    .as_ref()
+}
 
 use super::viewer_anim::{paint_animated_modal_sheet, paint_modal_backdrop};
 use super::viewer_files::is_image_path;
@@ -73,6 +91,14 @@ pub(crate) struct ConfirmDialog {
 impl ConfirmDialog {
     pub fn is_open(&self) -> bool {
         self.state.is_some()
+    }
+
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        self.is_open() && self.area.contains(x, y)
+    }
+
+    pub fn is_button_at(&self, x: f32, y: f32) -> bool {
+        self.is_open() && self.hits.at(x, y).is_some()
     }
 
     pub fn open_unsaved(&mut self, tab_idx: usize, file_name: String) {
@@ -215,16 +241,28 @@ impl ConfirmDialog {
             t,
         );
 
-        let (panel_w, panel_h) = match state {
-            DialogState::Unsaved { .. } => (448.0_f32.min((window.w - 32.0).max(320.0)), 180.0),
+        let (panel_w, panel_h, corner_radius, shadow_blur) = match state {
+            DialogState::Unsaved { .. } => (
+                292.0_f32.min((window.w - 32.0).max(256.0)),
+                282.0,
+                22.0,
+                18.0,
+            ),
             DialogState::Conflict { comparing, .. } => {
                 if *comparing {
                     (
                         860.0_f32.min((window.w - 40.0).max(460.0)),
                         480.0_f32.min((window.h - 48.0).max(320.0)),
+                        20.0,
+                        16.0,
                     )
                 } else {
-                    (620.0_f32.min((window.w - 32.0).max(360.0)), 208.0)
+                    (
+                        600.0_f32.min((window.w - 32.0).max(360.0)),
+                        200.0,
+                        20.0,
+                        16.0,
+                    )
                 }
             }
         };
@@ -243,14 +281,14 @@ impl ConfirmDialog {
             frame,
             window,
             panel,
-            20.0,
+            corner_radius,
             chrome.modal_sheet_glass(),
-            14.0,
+            shadow_blur,
             t,
             |f| {
                 let tree = match state {
                     DialogState::Unsaved { tab_idx, file_name } => {
-                        build_unsaved_tree(chrome, *tab_idx, file_name, cursor)
+                        build_unsaved_tree(chrome, panel, *tab_idx, file_name, cursor)
                     }
                     DialogState::Conflict {
                         tab_idx,
@@ -276,6 +314,7 @@ impl ConfirmDialog {
                         disk_text.as_deref(),
                         *comparing,
                         *scroll_y,
+                        cursor,
                     ),
                 };
                 render(f, basis, panel, tree)
@@ -284,6 +323,129 @@ impl ConfirmDialog {
             self.hits = hits;
         }
     }
+}
+
+#[derive(Clone, Copy)]
+enum AlertButtonTone {
+    Primary,
+    Destructive,
+    Neutral,
+}
+
+fn hovered(cursor: Option<(f32, f32)>, rect: Rect) -> bool {
+    cursor.is_some_and(|(x, y)| rect.contains(x, y))
+}
+
+fn fit_alert_title(
+    frame: &mut Frame<'_>,
+    faux: Faux,
+    size: f32,
+    file_name: &str,
+    max_w: f32,
+) -> String {
+    let format_title = |name: &str| {
+        if lume_i18n::locale() == lume_i18n::Locale::EnUs {
+            format!("Save changes to “{name}”?")
+        } else {
+            format!("要保存对“{name}”的更改吗？")
+        }
+    };
+    let full = format_title(file_name);
+    if frame.measure_faux(FontKind::Ui, faux, size, &full) <= max_w {
+        return full;
+    }
+    let chars: Vec<char> = file_name.chars().collect();
+    let mut keep = chars.len();
+    while keep > 3 {
+        keep -= 1;
+        let head: String = chars[..keep].iter().collect();
+        let candidate = format_title(&format!("{head}…"));
+        if frame.measure_faux(FontKind::Ui, faux, size, &candidate) <= max_w {
+            return candidate;
+        }
+    }
+    tr("要保存更改吗？", "Save changes?").to_owned()
+}
+
+fn stacked_alert_button<'a>(
+    chrome: LumeChrome,
+    label: &'static str,
+    tone: AlertButtonTone,
+    is_hov: bool,
+    width: f32,
+    action: ConfirmAction,
+) -> Node<'a, ConfirmAction> {
+    let (bg, border, fg, weight) = match tone {
+        AlertButtonTone::Primary => (
+            if is_hov {
+                chrome.accent_hover
+            } else {
+                chrome.accent
+            },
+            Color::rgba(1.0, 1.0, 1.0, if chrome.dark { 0.16 } else { 0.24 }),
+            Color::hex(0xffffff),
+            Some(600),
+        ),
+        AlertButtonTone::Destructive => (
+            if is_hov {
+                chrome.danger.alpha(if chrome.dark { 0.24 } else { 0.13 })
+            } else if chrome.dark {
+                Color::rgba(1.0, 1.0, 1.0, 0.085)
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.055)
+            },
+            if is_hov {
+                chrome.danger.alpha(if chrome.dark { 0.34 } else { 0.22 })
+            } else if chrome.dark {
+                Color::rgba(1.0, 1.0, 1.0, 0.06)
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.04)
+            },
+            chrome.danger,
+            Some(500),
+        ),
+        AlertButtonTone::Neutral => (
+            if is_hov {
+                if chrome.dark {
+                    Color::rgba(1.0, 1.0, 1.0, 0.145)
+                } else {
+                    Color::rgba(0.0, 0.0, 0.0, 0.095)
+                }
+            } else if chrome.dark {
+                Color::rgba(1.0, 1.0, 1.0, 0.085)
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.055)
+            },
+            if chrome.dark {
+                Color::rgba(1.0, 1.0, 1.0, 0.06)
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.04)
+            },
+            chrome.text_primary,
+            None,
+        ),
+    };
+    let faux = Faux {
+        bold: weight.is_some_and(|w| w >= 600),
+        italic: false,
+        weight,
+    };
+    box_()
+        .w(width)
+        .h(32.0)
+        .rounded(9.0)
+        .bg(bg)
+        .border(0.75, border)
+        .flex_shrink(0.0)
+        .hit(action)
+        .child(custom((width, 32.0), move |frame, rect, clip| {
+            let size = 13.0;
+            let tw = frame.measure_faux(FontKind::Ui, faux, size, label);
+            let metrics = frame.metrics(FontKind::Ui, size);
+            let tx = rect.x + ((rect.w - tw) * 0.5).max(0.0);
+            let ty = metrics.optical_baseline(rect);
+            frame.text_faux(FontKind::Ui, faux, size, tx, ty, label, fg, clip);
+        }))
 }
 
 fn action_button<'a>(
@@ -296,9 +458,15 @@ fn action_button<'a>(
     let bg = if primary {
         chrome.accent
     } else if danger {
-        chrome.danger.alpha(if chrome.dark { 0.22 } else { 0.12 })
+        if chrome.dark {
+            Color::rgba(1.0, 1.0, 1.0, 0.085)
+        } else {
+            Color::rgba(0.0, 0.0, 0.0, 0.055)
+        }
+    } else if chrome.dark {
+        Color::rgba(1.0, 1.0, 1.0, 0.085)
     } else {
-        chrome.hover_bg
+        Color::rgba(0.0, 0.0, 0.0, 0.055)
     };
     let fg = if primary {
         Color::hex(0xffffff)
@@ -312,16 +480,16 @@ fn action_button<'a>(
         .px(13.0)
         .rounded(9.0)
         .bg(bg)
-        .when(!primary, |n| {
-            n.border(
-                0.75,
-                if danger {
-                    chrome.danger.alpha(0.35)
-                } else {
-                    chrome.hairline
-                },
-            )
-        })
+        .border(
+            0.75,
+            if primary {
+                Color::rgba(1.0, 1.0, 1.0, if chrome.dark { 0.16 } else { 0.24 })
+            } else if chrome.dark {
+                Color::rgba(1.0, 1.0, 1.0, 0.06)
+            } else {
+                Color::rgba(0.0, 0.0, 0.0, 0.04)
+            },
+        )
         .items_center()
         .justify_center()
         .flex_shrink(0.0)
@@ -329,76 +497,99 @@ fn action_button<'a>(
         .child(text(label).text_size(12.5).color(fg))
 }
 
+/// Native macOS Tahoe/Sequoia-inspired centered Liquid Glass save confirmation alert:
+/// floating Nami app icon, Semibold centered title, muted subtitle, and three full-width
+/// stacked action buttons (`保存` / `不保存` / `取消`).
 fn build_unsaved_tree<'a>(
     chrome: LumeChrome,
+    panel: Rect,
     tab_idx: usize,
     file_name: &'a str,
-    _cursor: Option<(f32, f32)>,
+    cursor: Option<(f32, f32)>,
 ) -> Node<'a, ConfirmAction> {
-    let title = tr("是否保存修改？", "Save changes?");
-    let desc = format!(
-        "“{file_name}” {}",
-        tr(
-            "有未保存的修改，不保存将会丢失这些更改。",
-            "has unsaved edits. Your changes will be lost if you don't save them."
-        )
+    let inner_w = (panel.w - 40.0).max(160.0);
+    let btn_x = panel.x + 20.0;
+    let save_rect = Rect::new(btn_x, panel.y + 152.0, inner_w, 32.0);
+    let discard_rect = Rect::new(btn_x, panel.y + 192.0, inner_w, 32.0);
+    let cancel_rect = Rect::new(btn_x, panel.y + 232.0, inner_w, 32.0);
+
+    let file_name_owned = file_name.to_owned();
+    let title_color = chrome.text_primary;
+    let desc_color = chrome.text_secondary;
+    let desc_text = tr(
+        "如果不保存，你的更改将会丢失。",
+        "Your changes will be lost if you don't save.",
     );
+    let icon_shadow = Color::rgba(0.06, 0.20, 0.50, if chrome.dark { 0.42 } else { 0.20 });
+
     vstack()
         .w_full()
         .h_full()
-        .p(20.0)
-        .gap(12.0)
+        .pt(22.0)
+        .pb(18.0)
+        .px(20.0)
+        .items_center()
+        .child(custom((58.0, 58.0), move |frame, rect, clip| {
+            let shadow_rect = rect.inset(4.5, 4.5);
+            frame.shadow(shadow_rect, 12.0, 9.0, 3.0, icon_shadow, None);
+            if let Some((w, h, rgba)) = alert_app_icon() {
+                frame.pixels_scaled(rect, *w, *h, rgba, clip);
+            } else {
+                frame.rect_clipped(rect.inset(4.0, 4.0), chrome.accent, 13.0, clip);
+            }
+        }))
+        .child(box_().h(10.0).flex_shrink(0.0))
+        .child(custom((inner_w, 22.0), move |frame, rect, clip| {
+            let faux = Faux {
+                bold: true,
+                italic: false,
+                weight: Some(600),
+            };
+            let size = 14.5;
+            let title = fit_alert_title(frame, faux, size, &file_name_owned, rect.w);
+            let tw = frame.measure_faux(FontKind::Ui, faux, size, &title);
+            let metrics = frame.metrics(FontKind::Ui, size);
+            let tx = rect.x + ((rect.w - tw) * 0.5).max(0.0);
+            let ty = metrics.optical_baseline(rect);
+            frame.text_faux(FontKind::Ui, faux, size, tx, ty, &title, title_color, clip);
+        }))
+        .child(box_().h(4.0).flex_shrink(0.0))
+        .child(custom((inner_w, 18.0), move |frame, rect, clip| {
+            let size = 12.0;
+            let tw = frame.measure(FontKind::Ui, size, desc_text);
+            let metrics = frame.metrics(FontKind::Ui, size);
+            let tx = rect.x + ((rect.w - tw) * 0.5).max(0.0);
+            let ty = metrics.optical_baseline(rect);
+            frame.text(FontKind::Ui, size, tx, ty, desc_text, desc_color, clip);
+        }))
+        .child(box_().h(18.0).flex_shrink(0.0))
         .child(
-            hstack()
-                .w_full()
+            vstack()
+                .w(inner_w)
                 .gap(8.0)
-                .items_center()
-                .child(icon_node(Icon::FileText, 16.0, 1.6, chrome.accent))
-                .child(
-                    text(title)
-                        .text_size(15.0)
-                        .color(chrome.text_primary)
-                        .flex_1(),
-                )
-                .child(
-                    box_()
-                        .size(26.0, 26.0)
-                        .rounded(8.0)
-                        .items_center()
-                        .justify_center()
-                        .hit(ConfirmAction::Cancel)
-                        .child(icon_node(Icon::Close, 13.0, 1.6, chrome.text_muted)),
-                ),
-        )
-        .child(text(desc).text_size(12.5).color(chrome.text_secondary))
-        .child(spacer())
-        .child(divider(chrome.hairline_subtle))
-        .child(
-            hstack()
-                .w_full()
-                .gap(8.0)
-                .items_center()
-                .child(spacer())
-                .child(action_button(
-                    chrome,
-                    tr("取消", "Cancel"),
-                    false,
-                    false,
-                    ConfirmAction::Cancel,
-                ))
-                .child(action_button(
-                    chrome,
-                    tr("不保存", "Don't Save"),
-                    false,
-                    true,
-                    ConfirmAction::UnsavedDiscard { tab_idx },
-                ))
-                .child(action_button(
+                .child(stacked_alert_button(
                     chrome,
                     tr("保存", "Save"),
-                    true,
-                    false,
+                    AlertButtonTone::Primary,
+                    hovered(cursor, save_rect),
+                    inner_w,
                     ConfirmAction::UnsavedSave { tab_idx },
+                ))
+                .child(stacked_alert_button(
+                    chrome,
+                    tr("不保存", "Don't Save"),
+                    AlertButtonTone::Destructive,
+                    hovered(cursor, discard_rect),
+                    inner_w,
+                    ConfirmAction::UnsavedDiscard { tab_idx },
+                ))
+                .child(stacked_alert_button(
+                    chrome,
+                    tr("取消", "Cancel"),
+                    AlertButtonTone::Neutral,
+                    hovered(cursor, cancel_rect),
+                    inner_w,
+                    ConfirmAction::Cancel,
                 )),
         )
 }
@@ -417,6 +608,7 @@ fn build_conflict_tree<'a>(
     disk_text: Option<&'a str>,
     comparing: bool,
     scroll_y: f32,
+    _cursor: Option<(f32, f32)>,
 ) -> Node<'a, ConfirmAction> {
     let mut root = vstack()
         .w_full()
@@ -1310,6 +1502,10 @@ mod tests {
 
     #[test]
     fn unsaved_dialog_confirms_save_on_enter_and_cancels_on_escape() {
+        let icon = alert_app_icon().expect("embedded Nami app icon should decode");
+        assert_eq!((icon.0, icon.1), (160, 160));
+        assert_eq!(icon.2.len(), 160 * 160 * 4);
+
         let mut dlg = ConfirmDialog::default();
         dlg.open_unsaved(2, "notes.md".into());
         assert!(dlg.is_open());

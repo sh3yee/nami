@@ -3121,6 +3121,7 @@ impl Viewer {
                     || self.command_palette.contains(x, y)
                     || self.settings_dialog.contains(x, y)
                     || self.export_dialog.contains(x, y)
+                    || self.confirm_dialog.contains(x, y)
                     || self.emoji_popup.contains(x, y)
             };
             let in_code = |(x, y)| {
@@ -3186,7 +3187,13 @@ impl Viewer {
                 || on_link(current) != old.is_some_and(on_link)
                 || cur_hit != old_hit
                 || submenu_changed;
-            let shape = if let Some(dir) = self.renderer.as_ref().and_then(|r| {
+            let shape = if self.confirm_dialog.is_open() {
+                if self.confirm_dialog.is_button_at(x, y) {
+                    CursorIcon::Pointer
+                } else {
+                    CursorIcon::Default
+                }
+            } else if let Some(dir) = self.renderer.as_ref().and_then(|r| {
                 let maximized = self.window.as_ref().is_some_and(|w| w.is_maximized());
                 viewer_window::resize_direction(r.logical_size(), current, maximized)
             }) {
